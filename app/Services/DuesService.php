@@ -3,53 +3,77 @@
 namespace App\Services;
 
 use App\Models\House;
+use App\Models\Setting;
 
 class DuesService
 {
     /**
-     * Calculate the due amount for a house based on Pasal 5.
-     * 
-     * Rules:
-     * - Berpenghuni: 160.000
-     * - Kosong: 110.000
-     * - Connected (2 houses, 1 meter): Total 270.000 (135.000 each)
-     * - Connected (2 houses, 2 meters): Total 320.000 (160.000 each - same as normal)
+     * Tarif default (Pasal 5) bila belum pernah diatur di tabel settings.
+     * Tarif aktif disimpan di settings dan diubah lewat menu Tagihan → Atur Nominal Massal.
      */
-    public static function calculate(House $house): int
-    {
-        // Check for Connected Houses Logic first
-        if ($house->is_connected && $house->owner_id) {
-            // Find all connected houses for this owner
-            $connectedHouses = House::where('owner_id', $house->owner_id)
-                                    ->where('is_connected', true)
-                                    ->get();
-            
-            // Logic only applies if there are at least 2 connected houses
-            if ($connectedHouses->count() >= 2) {
-                $totalMeters = $connectedHouses->sum('meteran_count');
+    public const DEFAULT_TARIF = [
+        'berpenghuni' => 160000,
+        'kosong'      => 110000,
+        'tersambung'  => 135000, // per rumah, 2 rumah tersambung 1 meteran
+    ];
 
-                // Case: 2 connected houses, 1 meter -> Total 270k
-                if ($totalMeters == 1) {
-                    return 135000; // Split evenly
-                }
-                
-                // Case: 2 connected houses, 2 meters -> Total 320k (160k each)
-                // This falls through to standard logic if status is 'berpenghuni', but technically connected usually implies one unit visually.
-                // If they are connected and both occupied status, 160k each.
-                // If one is empty? Connected houses are usually treated as one unit.
-                // Let's assume connected implies 'berpenghuni' for the combo? 
-                // "2 Rumah Tersambung" usually means joined.
-                
-                // If specific rule says "270k" for 1 meter, we return 135k.
-                // If 2 meters, it returns 160k (standard).
+    private static ?array $cache = null;
+
+    /** Tarif aktif: ['berpenghuni' => int, 'kosong' => int, 'tersambung' => int] */
+    public static function tarif(): array
+    {
+        if (self::$cache !== null) {
+            return self::$cache;
+        }
+
+        $stored = Setting::whereIn('key', array_map(fn ($k) => "tarif_{$k}", array_keys(self::DEFAULT_TARIF)))
+            ->pluck('value', 'key');
+
+        $tarif = [];
+        foreach (self::DEFAULT_TARIF as $kategori => $default) {
+            $value = $stored->get("tarif_{$kategori}");
+            $tarif[$kategori] = $value !== null ? (int) $value : $default;
+        }
+
+        return self::$cache = $tarif;
+    }
+
+    /** Simpan tarif baru (hanya kategori yang diisi). */
+    public static function simpanTarif(array $tarif): void
+    {
+        foreach ($tarif as $kategori => $nominal) {
+            if ($nominal === null || !array_key_exists($kategori, self::DEFAULT_TARIF)) {
+                continue;
+            }
+            Setting::updateOrCreate(['key' => "tarif_{$kategori}"], ['value' => (string) (int) $nominal]);
+        }
+        self::$cache = null;
+    }
+
+    /**
+     * Kategori tarif rumah menurut Pasal 5:
+     * - 2 rumah tersambung, 1 meteran → 'tersambung'
+     * - kosong → 'kosong'
+     * - selain itu (termasuk tersambung 2 meteran) → 'berpenghuni'
+     */
+    public static function kategori(House $house): string
+    {
+        if ($house->is_connected && $house->owner_id) {
+            $connectedHouses = House::where('owner_id', $house->owner_id)
+                ->where('is_connected', true)
+                ->get();
+
+            if ($connectedHouses->count() >= 2 && $connectedHouses->sum('meteran_count') == 1) {
+                return 'tersambung';
             }
         }
 
-        // Standard Logic
-        if ($house->status_huni === 'kosong') {
-            return 110000;
-        }
+        return $house->status_huni === 'kosong' ? 'kosong' : 'berpenghuni';
+    }
 
-        return 160000; // Berpenghuni
+    /** Nominal tagihan bulanan sebuah rumah berdasarkan tarif aktif. */
+    public static function calculate(House $house): int
+    {
+        return self::tarif()[self::kategori($house)];
     }
 }

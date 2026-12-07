@@ -11,21 +11,26 @@ class GenerateDues extends Command
      *
      * @var string
      */
-    protected $signature = 'dues:generate';
+    protected $signature = 'dues:generate {--year= : Tahun tagihan (default: tahun berjalan), mis. 2027}';
 
     /**
      * The console command description.
      *
      * @var string
      */
-    protected $description = 'Generate monthly dues for all houses';
+    protected $description = 'Generate tagihan Jan-Des untuk semua rumah (pakai tarif aktif di settings)';
 
     /**
      * Execute the console command.
      */
     public function handle()
     {
-        $year = \Carbon\Carbon::today()->year;
+        $year = (int) ($this->option('year') ?: \Carbon\Carbon::today()->year);
+
+        if ($year < 2000 || $year > \Carbon\Carbon::today()->year + 1) {
+            $this->error("Tahun {$year} tidak valid (maksimal tahun depan).");
+            return self::FAILURE;
+        }
         $houses = \App\Models\House::where('is_subsidized', false)->get();
         $totalCreated = 0;
 

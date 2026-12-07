@@ -17,6 +17,7 @@ import { Search, X, Settings2, PhoneForwarded, Receipt } from 'lucide-vue-next';
 const props = defineProps({
  dues: Array,
  isAutoReminderEnabled: Boolean,
+ tarif: Object,
 });
 
 const { isDemo, demoGuard } = useDemoGuard();
@@ -50,38 +51,45 @@ const toggleAutoReminder = () => {
     });
 };
 
-// --- Bulk Update ---
+// --- Bulk Update (rentang bulan) ---
+const thisMonth = new Date().toISOString().slice(0, 7); // YYYY-MM
 const bulkForm = useForm({
  amount_berpenghuni: null,
  amount_kosong: null,
+ amount_tersambung: null,
+ from_period: thisMonth,
+ to_period: `${new Date().getFullYear()}-12`,
+ save_as_tarif: true,
 });
-const displayBerpenghuni = ref('');
-const displayKosong = ref('');
+const bulkDisplay = ref({ amount_berpenghuni: '', amount_kosong: '', amount_tersambung: '' });
+const bulkFields = [
+ { key: 'amount_berpenghuni', label: 'Berpenghuni', tarifKey: 'berpenghuni' },
+ { key: 'amount_kosong', label: 'Kosong', tarifKey: 'kosong' },
+ { key: 'amount_tersambung', label: 'Tersambung 1 meteran /rumah', tarifKey: 'tersambung' },
+];
+const bulkEmpty = computed(() => bulkFields.every(f => bulkForm[f.key] === null));
 
 const handleBulkInput = (e, field) => {
- let value = e.target.value.replace(/\D/g, '');
+ const value = e.target.value.replace(/\D/g, '');
  if (value === '') {
  bulkForm[field] = null;
- if (field === 'amount_berpenghuni') displayBerpenghuni.value = '';
- else displayKosong.value = '';
+ bulkDisplay.value[field] = '';
  return;
  }
  const num = parseInt(value, 10);
  bulkForm[field] = num;
- if (field === 'amount_berpenghuni') displayBerpenghuni.value = formatNumber(num);
- else displayKosong.value = formatNumber(num);
+ bulkDisplay.value[field] = formatNumber(num);
 };
 
 const submitBulkUpdate = () => {
- if (bulkForm.amount_berpenghuni === null && bulkForm.amount_kosong === null) return;
+ if (bulkEmpty.value) return;
  bulkForm.post(route('admin.tagihan.bulk-update'), {
  preserveScroll: true,
  onSuccess: () => {
- bulkForm.reset();
- displayBerpenghuni.value = '';
- displayKosong.value = '';
+ bulkFields.forEach(f => { bulkForm[f.key] = null; bulkDisplay.value[f.key] = ''; });
  showFlash.value = true;
  },
+ onError: () => { showFlash.value = true; },
  });
 };
 
@@ -197,43 +205,55 @@ const formatCurrency = (amount) => {
 
  <!-- Bulk Update -->
  <div class="mb-5 rounded-lg border bg-slate-50 p-4" :class="isDemo ? 'opacity-60' : ''">
- <div class="flex items-center gap-2 mb-3">
+ <div class="flex flex-wrap items-center gap-2 mb-3">
  <Settings2 class="w-4 h-4 text-muted-foreground" />
  <span class="text-sm font-semibold">Atur Nominal Massal</span>
+ <span v-if="tarif" class="text-[11px] text-muted-foreground">
+ — Tarif aktif: Berpenghuni Rp {{ formatNumber(tarif.berpenghuni) }} · Kosong Rp {{ formatNumber(tarif.kosong) }} · Tersambung Rp {{ formatNumber(tarif.tersambung) }}/rumah
+ </span>
  </div>
- <div class="flex flex-col sm:flex-row items-end gap-3">
- <div class="flex-1 w-full">
- <Label class="text-xs text-muted-foreground mb-1 block">Berpenghuni (Rp)</Label>
+ <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+ <div v-for="f in bulkFields" :key="f.key">
+ <Label class="text-xs text-muted-foreground mb-1 block">{{ f.label }} (Rp)</Label>
  <Input
- :modelValue="displayBerpenghuni"
- @input="handleBulkInput($event, 'amount_berpenghuni')"
+ :modelValue="bulkDisplay[f.key]"
+ @input="handleBulkInput($event, f.key)"
  type="text"
- placeholder="160.000"
+ inputmode="numeric"
+ :placeholder="tarif ? formatNumber(tarif[f.tarifKey]) : ''"
  class="h-9 text-sm font-semibold"
  />
  </div>
- <div class="flex-1 w-full">
- <Label class="text-xs text-muted-foreground mb-1 block">Kosong (Rp)</Label>
- <Input
- :modelValue="displayKosong"
- @input="handleBulkInput($event, 'amount_kosong')"
- type="text"
- placeholder="110.000"
- class="h-9 text-sm font-semibold"
- />
  </div>
+ <div class="flex flex-col sm:flex-row sm:items-end gap-3 mt-3">
+ <div>
+ <Label class="text-xs text-muted-foreground mb-1 block">Mulai bulan</Label>
+ <Input v-model="bulkForm.from_period" type="month" class="h-9 text-sm" />
+ </div>
+ <div>
+ <Label class="text-xs text-muted-foreground mb-1 block">Sampai bulan</Label>
+ <Input v-model="bulkForm.to_period" type="month" class="h-9 text-sm" />
+ </div>
+ <label class="flex items-center gap-2 text-xs text-slate-600 sm:pb-2 cursor-pointer">
+ <input v-model="bulkForm.save_as_tarif" type="checkbox" class="rounded border-slate-300" />
+ Simpan juga sebagai tarif default
+ </label>
  <Button
  @click="demoGuard() && submitBulkUpdate()"
- :disabled="bulkForm.processing || (bulkForm.amount_berpenghuni === null && bulkForm.amount_kosong === null)"
+ :disabled="bulkForm.processing || bulkEmpty || !bulkForm.from_period || !bulkForm.to_period"
  size="sm"
- class="shrink-0"
+ class="shrink-0 sm:ml-auto"
  :class="isDemo ? 'cursor-not-allowed' : ''"
  >
- Terapkan Semua
+ Terapkan
  </Button>
  </div>
+ <p v-if="bulkForm.errors.from_period || bulkForm.errors.to_period" class="text-xs text-red-600 mt-2">
+ {{ bulkForm.errors.from_period || bulkForm.errors.to_period }}
+ </p>
  <p class="text-[11px] text-muted-foreground mt-2 italic">
- *Isi nominal yang ingin diubah, kosongkan jika tidak ingin mengubah. Perubahan berlaku untuk tagihan bulan ini.
+ *Kosongkan kategori yang tidak ingin diubah. Tagihan yang sudah lunas tidak diubah.
+ Tarif default dipakai untuk tagihan tahun baru (dues:generate) dan rumah yang baru ditambahkan.
  </p>
  </div>
 

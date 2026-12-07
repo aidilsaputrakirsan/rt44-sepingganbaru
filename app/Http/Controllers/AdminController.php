@@ -12,6 +12,7 @@ use App\Models\Expense;
 use App\Models\MonthlyBalance;
 use App\Models\Setting;
 use App\Services\FonnteService;
+use App\Services\DuesService;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Support\Facades\DB;
 
@@ -217,6 +218,7 @@ class AdminController extends Controller
         return Inertia::render('Admin/TagihanDataWarga', [
             'dues' => $dues,
             'isAutoReminderEnabled' => $isAutoReminderEnabled,
+            'tarif' => DuesService::tarif(),
         ]);
     }
 
@@ -236,33 +238,84 @@ class AdminController extends Controller
 
     public function bulkUpdateDues(Request $request)
     {
+        if (auth()->user()->role !== 'admin') {
+            return back()->with('error', 'Tidak diizinkan.');
+        }
+
         $request->validate([
-            'amount_berpenghuni' => 'nullable|numeric|min:0',
-            'amount_kosong' => 'nullable|numeric|min:0',
+            'amount_berpenghuni' => 'nullable|numeric|min:0|max:99999999',
+            'amount_kosong'      => 'nullable|numeric|min:0|max:99999999',
+            'amount_tersambung'  => 'nullable|numeric|min:0|max:99999999',
+            'from_period'        => 'required|date_format:Y-m',
+            'to_period'          => 'required|date_format:Y-m',
+            'save_as_tarif'      => 'boolean',
         ]);
 
-        if ($request->amount_berpenghuni === null && $request->amount_kosong === null) {
+        $nominal = [
+            'berpenghuni' => $request->amount_berpenghuni,
+            'kosong'      => $request->amount_kosong,
+            'tersambung'  => $request->amount_tersambung,
+        ];
+
+        if (collect($nominal)->every(fn ($v) => $v === null)) {
             return back()->with('error', 'Minimal isi salah satu nominal.');
         }
 
-        $currentPeriod = Carbon::today()->startOfMonth();
+        $from = Carbon::createFromFormat('Y-m-d', $request->from_period . '-01')->startOfMonth();
+        $to   = Carbon::createFromFormat('Y-m-d', $request->to_period . '-01')->startOfMonth();
+
+        if ($from->gt($to)) {
+            return back()->with('error', 'Bulan awal tidak boleh setelah bulan akhir.');
+        }
+
+        // Tagihan yang sudah lunas tidak diubah (warga sudah bayar dengan tarif saat itu).
+        $dues = Due::with('house')
+            ->whereBetween('period', [$from->toDateString(), $to->toDateString()])
+            ->where('status', '!=', 'paid')
+            ->get();
+
+        $kategoriCache = [];
         $updated = 0;
+        $skippedPaid = Due::whereBetween('period', [$from->toDateString(), $to->toDateString()])
+            ->where('status', 'paid')
+            ->count();
 
-        if ($request->amount_berpenghuni !== null) {
-            $count = Due::where('period', $currentPeriod)
-                ->whereHas('house', fn($q) => $q->where('status_huni', 'berpenghuni'))
-                ->update(['amount' => $request->amount_berpenghuni]);
-            $updated += $count;
+        DB::transaction(function () use ($dues, $nominal, &$kategoriCache, &$updated, $request) {
+            foreach ($dues as $due) {
+                if (!$due->house || $due->house->is_subsidized) {
+                    continue;
+                }
+
+                $kategori = $kategoriCache[$due->house_id] ??= DuesService::kategori($due->house);
+                $amount = $nominal[$kategori];
+
+                if ($amount === null || (float) $due->amount === (float) $amount) {
+                    continue;
+                }
+
+                $paidWajib = $due->payments()->where('status', 'verified')->sum('amount_wajib');
+                $due->update([
+                    'amount' => $amount,
+                    'status' => ($amount > 0 && $paidWajib >= $amount) ? 'paid' : $due->status,
+                ]);
+                $updated++;
+            }
+
+            if ($request->boolean('save_as_tarif')) {
+                DuesService::simpanTarif($nominal);
+            }
+        });
+
+        $label = $from->translatedFormat('F Y') . ($from->eq($to) ? '' : ' s/d ' . $to->translatedFormat('F Y'));
+        $msg = "Berhasil memperbarui {$updated} tagihan ({$label}).";
+        if ($skippedPaid > 0) {
+            $msg .= " {$skippedPaid} tagihan yang sudah lunas tidak diubah.";
+        }
+        if ($request->boolean('save_as_tarif')) {
+            $msg .= ' Tarif default ikut disimpan.';
         }
 
-        if ($request->amount_kosong !== null) {
-            $count = Due::where('period', $currentPeriod)
-                ->whereHas('house', fn($q) => $q->where('status_huni', 'kosong'))
-                ->update(['amount' => $request->amount_kosong]);
-            $updated += $count;
-        }
-
-        return back()->with('success', "Berhasil memperbarui {$updated} tagihan.");
+        return back()->with('success', $msg);
     }
 
     public function updateDue(Request $request, Due $due)
